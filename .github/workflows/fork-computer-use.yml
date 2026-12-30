@@ -1,0 +1,241 @@
+name: Fork computer use build
+
+# Lives on the fork's default branch `fork-automation`; `main` mirrors the official main.
+# Rebuilds each official CodexHost release with the cross-host computer use feature
+# (feat/cross-host-computer-use) for the platforms this fork's owner runs. Results are
+# published as release cu-v<version>; release cu-index holds index.json, which the
+# registry Worker reads to serve these tarballs in place of the official ones.
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Official version to build (empty = npm latest)
+        required: false
+      force:
+        description: Rebuild even if this version already has a result
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: fork-computer-use
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: BytePioneer-AI/codex-host
+  FEATURE_BRANCH: feat/cross-host-computer-use
+  UPSTREAM_PR: "3595"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.detect.outputs.version }}
+      build: ${{ steps.detect.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/fork
+      - name: Keep the fork's main equal to the official main
+        continue-on-error: true
+        run: gh api -X POST "repos/${GITHUB_REPOSITORY}/merge-upstream" -f branch=main --jq '.message'
+      - id: detect
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-$(npm view @codexhost/cli dist-tags.latest --registry=https://registry.npmjs.org/)}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          status="$(node .github/fork/state.mjs status "$version")"
+          echo "official $version, fork status: $status"
+          if [ "$status" != "none" ] && [ "${INPUT_FORCE:-false}" != "true" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Stop once the official release ships computer use itself.
+          shipped=false
+          for path in packages/web-server/src/peer-computer-http.ts packages/shared-contracts/src/peer-computer.ts; do
+            if gh api "repos/${UPSTREAM}/contents/${path}?ref=v${version}" --silent 2>/dev/null; then shipped=true; fi
+          done
+          if gh api "repos/${UPSTREAM}/contents/packages/shared-contracts/src/remote-peers.ts?ref=v${version}" \
+               -H "Accept: application/vnd.github.raw" 2>/dev/null | grep -q "computerUse"; then shipped=true; fi
+          if [ "$shipped" = "true" ]; then
+            node .github/fork/state.mjs set "$version" upstream
+            title="[fork build] Official v${version} includes computer use"
+            body="The official release v${version} already contains computer use code, so this fork no longer rebuilds it. The registry Worker now serves the official packages unchanged. You can remove the Worker and run \`npm config delete @codexhost:registry\` on each computer, then disable this workflow."
+            gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number -q '.[0].number' | grep -q . \
+              || gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+            echo "build=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          node .github/fork/state.mjs set "$version" building
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  shared-js:
+    needs: detect
+    if: needs.detect.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/fork
+          path: fork
+      - name: Apply feature to the official release
+        run: bash fork/.github/fork/apply-feature.sh "${{ needs.detect.outputs.version }}" src
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: src/.node-version
+      - name: Build shared JS bundle
+        working-directory: src
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          npm ci
+          npm --prefix apps/desktop-shell ci --prefer-offline
+          npm run build:typescript
+          npm run build:renderer
+          node apps/desktop-shell/scripts/build.mjs --js-only
+          node scripts/release/build-shared-js.mjs --output build/shared-js --skip-prereqs
+      - name: Feature tests
+        working-directory: src
+        run: |
+          set -euo pipefail
+          npx vitest run --config tests/vitest.config.js \
+            packages/host-runtime/test/delegation-mention-rewrite.test.ts \
+            packages/host-runtime/test/peer-computer-cli.test.ts \
+            packages/host-runtime/test/external-client-mcp.test.ts
+          (cd packages/web-server && node --import tsx --test test/peer-computer-http.test.ts)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shared-app
+          path: src/build/shared-js/app
+          if-no-files-found: error
+          retention-days: 3
+
+  launcher:
+    needs: detect
+    if: needs.detect.outputs.build == 'true'
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: win32-x64
+            runner: windows-latest
+            rust: x86_64-pc-windows-msvc
+            exe: codexhost.exe
+          - platform: darwin-arm64
+            runner: macos-latest
+            rust: aarch64-apple-darwin
+            exe: codexhost
+    runs-on: ${{ matrix.runner }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/fork
+          path: fork
+      - name: Apply feature to the official release
+        shell: bash
+        run: bash fork/.github/fork/apply-feature.sh "${{ needs.detect.outputs.version }}" src
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          targets: ${{ matrix.rust }}
+      - name: Build launcher
+        shell: bash
+        working-directory: src
+        run: cargo build --release --locked -p codexhost-launcher --bin codexhost --target ${{ matrix.rust }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.platform }}
+          path: src/target/${{ matrix.rust }}/release/${{ matrix.exe }}
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [detect, shared-js, launcher]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/fork
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Repack official packages
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/cu-v${VERSION}"
+          : > entries.jsonl
+          node .github/fork/repack.mjs win32-x64 "$VERSION" artifacts/shared-app artifacts/launcher-win32-x64/codexhost.exe out "$base" >> entries.jsonl
+          node .github/fork/repack.mjs darwin-arm64 "$VERSION" artifacts/shared-app artifacts/launcher-darwin-arm64/codexhost out "$base" >> entries.jsonl
+          node -e '
+            const fs = require("fs");
+            const packages = {};
+            for (const line of fs.readFileSync("entries.jsonl", "utf8").trim().split("\n")) {
+              const entry = JSON.parse(line);
+              packages[entry.name] = entry;
+            }
+            fs.writeFileSync("entry.json", JSON.stringify({ packages, run: process.env.GITHUB_RUN_ID }));
+          '
+          cat entry.json
+      - name: Publish release and index
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="cu-v${VERSION}"
+          notes="Official CodexHost v${VERSION} rebuilt with cross-host computer use (${FEATURE_BRANCH}, upstream PR #${UPSTREAM_PR}) for Windows x64 and macOS arm64."
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "$notes" --latest=false
+          gh release upload "$tag" out/*.tgz --repo "$GITHUB_REPOSITORY" --clobber
+          node .github/fork/state.mjs set "$VERSION" ok entry.json
+
+  report:
+    needs: [detect, shared-js, launcher, publish]
+    if: always() && needs.detect.outputs.build == 'true' && (needs.shared-js.result != 'success' || needs.launcher.result != 'success' || needs.publish.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/fork
+      - name: Record failure and notify
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          status=failed
+          if bash .github/fork/apply-feature.sh "$VERSION" probe >/dev/null 2>apply.log; then :; else
+            [ "$?" = "3" ] && status=conflict
+          fi
+          node .github/fork/state.mjs set "$VERSION" "$status"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if [ "$status" = "conflict" ]; then
+            title="[fork build] v${VERSION}: computer use does not apply cleanly"
+            body="$(printf 'The feature branch `%s` conflicts with official v%s, so that version is served unchanged (no computer use).\n\n```\n%s\n```\n\nRebase the branch onto the new release and rerun %s with force.' "$FEATURE_BRANCH" "$VERSION" "$(cat apply.log)" "$run_url")"
+          else
+            title="[fork build] v${VERSION}: build failed"
+            body="Building official v${VERSION} with computer use failed, so that version is served unchanged. See ${run_url}"
+          fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
