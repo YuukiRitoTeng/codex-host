@@ -30,7 +30,6 @@ concurrency:
 env:
   UPSTREAM: BytePioneer-AI/codex-host
   FEATURE_BRANCH: feat/cross-host-computer-use
-  UPSTREAM_PR: "3595"
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -205,7 +204,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="cu-v${VERSION}"
-          notes="Official CodexHost v${VERSION} rebuilt with cross-host computer use (${FEATURE_BRANCH}, upstream PR #${UPSTREAM_PR}) for Windows x64 and macOS arm64."
+          notes="Official CodexHost v${VERSION} rebuilt with cross-host computer use (${FEATURE_BRANCH}) for Windows x64 and macOS arm64."
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "$notes" --latest=false
           gh release upload "$tag" out/*.tgz --repo "$GITHUB_REPOSITORY" --clobber
