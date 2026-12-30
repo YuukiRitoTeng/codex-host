@@ -72,7 +72,9 @@ jobs:
             title="[fork build] Official v${version} includes computer use"
             body="The official release v${version} already contains computer use code, so this fork no longer rebuilds it. The registry Worker now serves the official packages unchanged. You can remove the Worker and run \`npm config delete @codexhost:registry\` on each computer, then disable this workflow."
             gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number -q '.[0].number' | grep -q . \
-              || gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+              || gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body" \
+              || echo "::warning::could not open an issue (issues may be disabled): $title"
+            printf '### %s\n\n%s\n' "$title" "$body" >> "$GITHUB_STEP_SUMMARY"
             echo "build=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           node .github/fork/state.mjs set "$version" building
@@ -136,7 +138,7 @@ jobs:
             rust: x86_64-pc-windows-msvc
             exe: codexhost.exe
           - platform: darwin-arm64
-            runner: macos-latest
+            runner: macos-15
             rust: aarch64-apple-darwin
             exe: codexhost
     runs-on: ${{ matrix.runner }}
@@ -237,4 +239,6 @@ jobs:
             title="[fork build] v${VERSION}: build failed"
             body="Building official v${VERSION} with computer use failed, so that version is served unchanged. See ${run_url}"
           fi
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          printf '### %s\n\n%s\n' "$title" "$body" >> "$GITHUB_STEP_SUMMARY"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body" \
+            || echo "::warning::could not open an issue (issues may be disabled): $title"
