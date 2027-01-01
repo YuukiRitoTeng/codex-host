@@ -160,10 +160,30 @@ jobs:
         shell: bash
         working-directory: src
         run: cargo build --release --locked -p codexhost-launcher --bin codexhost --target ${{ matrix.rust }}
+      - name: Download and verify Windows Cua Driver 0.89.0
+        if: matrix.platform == 'win32-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.89.0/cua-driver-rs-0.89.0-windows-x86_64-binary.zip"
+          curl -fL "$url" -o cua-driver.zip
+          echo "21aac928fbb14266ea2a29b3e1b04a06b43ad559cf57e96c35d0e805e95d09bf  cua-driver.zip" | sha256sum -c -
+          mkdir cua-driver
+          unzip -q cua-driver.zip -d cua-driver
+          for file in cua-driver.exe cua-driver-uia.exe cua_driver_sdk.dll cua_driver_node_runtime.node; do test -s "cua-driver/$file"; done
+          mkdir -p artifacts/driver-win32-x64/cua-driver
+          cp cua-driver/* artifacts/driver-win32-x64/cua-driver/
       - uses: actions/upload-artifact@v4
         with:
           name: launcher-${{ matrix.platform }}
           path: src/target/${{ matrix.rust }}/release/${{ matrix.exe }}
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'win32-x64'
+        with:
+          name: driver-win32-x64
+          path: artifacts/driver-win32-x64/cua-driver/**
           if-no-files-found: error
           retention-days: 3
 
@@ -175,6 +195,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/fork
+          path: fork
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FEATURE_BRANCH }}
+          path: feature
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -188,8 +213,8 @@ jobs:
           set -euo pipefail
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/cu-v${VERSION}"
           : > entries.jsonl
-          node .github/fork/repack.mjs win32-x64 "$VERSION" artifacts/shared-app artifacts/launcher-win32-x64/codexhost.exe out "$base" >> entries.jsonl
-          node .github/fork/repack.mjs darwin-arm64 "$VERSION" artifacts/shared-app artifacts/launcher-darwin-arm64/codexhost out "$base" >> entries.jsonl
+          node .github/fork/repack.mjs win32-x64 "$VERSION" artifacts/shared-app artifacts/launcher-win32-x64/codexhost.exe artifacts/driver-win32-x64/cua-driver out "$base" >> entries.jsonl
+          node .github/fork/repack.mjs darwin-arm64 "$VERSION" artifacts/shared-app artifacts/launcher-darwin-arm64/codexhost artifacts/launcher-darwin-arm64/codexhost out "$base" >> entries.jsonl
           node -e '
             const fs = require("fs");
             const packages = {};
