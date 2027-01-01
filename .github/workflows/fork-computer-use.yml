@@ -38,6 +38,9 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.detect.outputs.version }}
+      feature_sha: ${{ steps.detect.outputs.feature_sha }}
+      release_sha: ${{ steps.detect.outputs.release_sha }}
+      main_sha: ${{ steps.detect.outputs.main_sha }}
       build: ${{ steps.detect.outputs.build }}
     steps:
       - uses: actions/checkout@v4
@@ -60,23 +63,16 @@ jobs:
           if [ "$status" != "none" ] && [ "${INPUT_FORCE:-false}" != "true" ]; then
             echo "build=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          # Stop once the official release ships computer use itself.
-          shipped=false
-          for path in packages/web-server/src/peer-computer-http.ts packages/shared-contracts/src/peer-computer.ts; do
-            if gh api "repos/${UPSTREAM}/contents/${path}?ref=v${version}" --silent 2>/dev/null; then shipped=true; fi
+          # Pin all inputs before testing the fork overlay.
+          feature_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$FEATURE_BRANCH" --jq .sha)"
+          release_sha="$(gh api "repos/$UPSTREAM/commits/v$version" --jq .sha)"
+          main_sha="$(gh api "repos/$UPSTREAM/commits/main" --jq .sha)"
+          for sha in "$feature_sha" "$release_sha" "$main_sha"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
           done
-          if gh api "repos/${UPSTREAM}/contents/packages/shared-contracts/src/remote-peers.ts?ref=v${version}" \
-               -H "Accept: application/vnd.github.raw" 2>/dev/null | grep -q "computerUse"; then shipped=true; fi
-          if [ "$shipped" = "true" ]; then
-            node .github/fork/state.mjs set "$version" upstream
-            title="[fork build] Official v${version} includes computer use"
-            body="The official release v${version} already contains computer use code, so this fork no longer rebuilds it. The registry Worker now serves the official packages unchanged. You can remove the Worker and run \`npm config delete @codexhost:registry\` on each computer, then disable this workflow."
-            gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number -q '.[0].number' | grep -q . \
-              || gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body" \
-              || echo "::warning::could not open an issue (issues may be disabled): $title"
-            printf '### %s\n\n%s\n' "$title" "$body" >> "$GITHUB_STEP_SUMMARY"
-            echo "build=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
+          printf 'feature_sha=%s\nrelease_sha=%s\nmain_sha=%s\n' "$feature_sha" "$release_sha" "$main_sha" >> "$GITHUB_OUTPUT"
+          # A GUI marker alone says nothing about exec, files or bundled drivers.
+          # Retire the overlay only by explicit owner decision. Conflicts still fail closed.
           node .github/fork/state.mjs set "$version" building
           echo "build=true" >> "$GITHUB_OUTPUT"
 
@@ -93,6 +89,10 @@ jobs:
           sparse-checkout: .github/fork
           path: fork
       - name: Apply feature to the official release
+        env:
+          FEATURE_SHA: ${{ needs.detect.outputs.feature_sha }}
+          RELEASE_SHA: ${{ needs.detect.outputs.release_sha }}
+          MAIN_SHA: ${{ needs.detect.outputs.main_sha }}
         run: bash fork/.github/fork/apply-feature.sh "${{ needs.detect.outputs.version }}" src
       - uses: actions/setup-node@v4
         with:
@@ -133,7 +133,7 @@ jobs:
             packages/host-runtime/test/delegation-mention-rewrite.test.ts \
             packages/host-runtime/test/peer-computer-cli.test.ts \
             packages/host-runtime/test/external-client-mcp.test.ts
-          (cd packages/web-server && node --import tsx --test test/peer-computer-http.test.ts)
+          (cd packages/web-server && node --import tsx --test test/peer-computer*.test.ts)
       - uses: actions/upload-artifact@v4
         with:
           name: shared-app
@@ -167,6 +167,10 @@ jobs:
           path: fork
       - name: Apply feature to the official release
         shell: bash
+        env:
+          FEATURE_SHA: ${{ needs.detect.outputs.feature_sha }}
+          RELEASE_SHA: ${{ needs.detect.outputs.release_sha }}
+          MAIN_SHA: ${{ needs.detect.outputs.main_sha }}
         run: bash fork/.github/fork/apply-feature.sh "${{ needs.detect.outputs.version }}" src
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -265,6 +269,9 @@ jobs:
           sparse-checkout: .github/fork
       - name: Record failure and notify
         env:
+          FEATURE_SHA: ${{ needs.detect.outputs.feature_sha }}
+          RELEASE_SHA: ${{ needs.detect.outputs.release_sha }}
+          MAIN_SHA: ${{ needs.detect.outputs.main_sha }}
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           set -euo pipefail

@@ -15,12 +15,14 @@ git config user.name "fork-build"
 git config user.email "fork-build@users.noreply.github.com"
 git remote add upstream "$upstream"
 git remote add fork "$fork"
-git fetch -q --filter=blob:none --no-tags upstream "refs/tags/v${version}:refs/tags/v${version}" main:refs/upstream/main
-git fetch -q --filter=blob:none --no-tags fork "${FEATURE_BRANCH}:refs/fork/feature"
-git checkout -q --detach "v${version}"
-
-base="$(git merge-base refs/fork/feature refs/upstream/main)"
-commits="$(git rev-list --reverse "${base}..refs/fork/feature")"
+for sha in "$FEATURE_SHA" "$RELEASE_SHA" "$MAIN_SHA"; do
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+done
+git fetch -q --filter=blob:none --no-tags upstream "$RELEASE_SHA" "$MAIN_SHA"
+git fetch -q --filter=blob:none --no-tags fork "$FEATURE_SHA"
+git checkout -q --detach "$RELEASE_SHA"
+base="$(git merge-base "$FEATURE_SHA" "$MAIN_SHA")"
+commits="$(git rev-list --reverse "$base..$FEATURE_SHA")"
 if [ -z "$commits" ]; then
   echo "No feature commits found on ${FEATURE_BRANCH}" >&2
   exit 1
