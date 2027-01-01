@@ -180,6 +180,54 @@ jobs:
         shell: bash
         working-directory: src
         run: cargo build --release --locked -p codexhost-launcher --bin codexhost --target ${{ matrix.rust }}
+      - name: Test native Windows storage on the pinned source
+        if: matrix.platform == 'win32-x64'
+        shell: bash
+        working-directory: src
+        env:
+          FEATURE_SHA: ${{ needs.detect.outputs.feature_sha }}
+        run: |
+          set -euo pipefail
+          echo "Testing Windows storage FEATURE_SHA=$FEATURE_SHA"
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked -p codexhost-platform --lib --target x86_64-pc-windows-msvc -- --color never | tee "$log"
+          grep -Eq '^test .*::private_storage_and_replacement \.\.\. ok[[:space:]]*$' "$log"
+      - name: Verify Windows launcher storage and ACLs on a Unicode path
+        if: matrix.platform == 'win32-x64'
+        shell: pwsh
+        working-directory: src
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/codexhost.exe').Path
+          function Invoke-Storage([string[]]$Arguments) {
+            & $exe internal computer-files @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "Storage operation failed: $($Arguments[0])" }
+          }
+          $root = Join-Path $env:RUNNER_TEMP ("存储 自检-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            Invoke-Storage -Arguments @('private-dir', $root)
+            $file = Join-Path $root '原件.txt'
+            $temp = Join-Path $root '替换.tmp'
+            $backup = Join-Path $root '备份.bak'
+            foreach ($path in @($file, $temp)) {
+              [IO.File]::WriteAllText($path, '')
+              Invoke-Storage -Arguments @('private-file', $path)
+            }
+            [IO.File]::WriteAllText($file, '原件')
+            [IO.File]::WriteAllText($temp, '新内容')
+            Invoke-Storage -Arguments @('replace', $file, $temp, $backup)
+            Invoke-Storage -Arguments @('verify-file', $file)
+            if ([IO.File]::ReadAllText($file) -cne '新内容' -or (Test-Path $backup) -or (Test-Path $temp)) {
+              throw 'Replacement content or cleanup mismatch'
+            }
+            Invoke-Storage -Arguments @('move-exclusive', $file, $temp)
+            Invoke-Storage -Arguments @('verify-file', $temp)
+            Write-Host 'Windows native storage smoke passed'
+          } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
       - name: Download and verify Windows Cua Driver 0.89.0
         if: matrix.platform == 'win32-x64'
         shell: bash
