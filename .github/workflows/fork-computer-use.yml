@@ -109,6 +109,22 @@ jobs:
           npm run build:renderer
           node apps/desktop-shell/scripts/build.mjs --js-only
           node scripts/release/build-shared-js.mjs --output build/shared-js --skip-prereqs
+      - name: Generate CLI from the patched release
+        working-directory: src
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          node --input-type=module -e '
+            import { createNpmBinLauncherSource } from "./scripts/release/prepare-npm.mjs";
+            import { writeFileSync } from "node:fs";
+            writeFileSync("build/codexhost.js", createNpmBinLauncherSource({ version: process.env.VERSION }));
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-entry
+          path: src/build/codexhost.js
+          if-no-files-found: error
+          retention-days: 3
       - name: Feature tests
         working-directory: src
         run: |
@@ -187,17 +203,13 @@ jobs:
 
   publish:
     needs: [detect, shared-js, launcher]
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/fork
           path: fork
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.FEATURE_BRANCH }}
-          path: feature
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -210,9 +222,16 @@ jobs:
         run: |
           set -euo pipefail
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/cu-v${VERSION}"
-          : > entries.jsonl
+          node fork/.github/fork/repack.mjs cli "$VERSION" - artifacts/cli-entry/codexhost.js - out "$base" > entries.jsonl
           node fork/.github/fork/repack.mjs win32-x64 "$VERSION" artifacts/shared-app artifacts/launcher-win32-x64/codexhost.exe artifacts/driver-win32-x64 out "$base" >> entries.jsonl
           node fork/.github/fork/repack.mjs darwin-arm64 "$VERSION" artifacts/shared-app artifacts/launcher-darwin-arm64/codexhost artifacts/launcher-darwin-arm64/codexhost out "$base" >> entries.jsonl
+          mkdir smoke
+          tar -xzf "out/codexhost-cli-$VERSION.tgz" -C smoke
+          # Exercise the packed CLI and macOS runtime together.
+          platform=smoke/package/node_modules/@codexhost/cli-darwin-arm64
+          mkdir -p "$platform"
+          tar -xzf "out/codexhost-cli-darwin-arm64-$VERSION.tgz" --strip-components=1 -C "$platform"
+          node smoke/package/bin/codexhost.js computer --help 2>&1 | grep -F 'usage: codexhost computer'
           node -e '
             const fs = require("fs");
             const packages = {};
