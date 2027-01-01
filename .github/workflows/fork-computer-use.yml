@@ -191,8 +191,9 @@ jobs:
           echo "Testing Windows storage FEATURE_SHA=$FEATURE_SHA"
           log=$(mktemp)
           trap 'rm -f "$log"' EXIT
-          cargo test --locked -p codexhost-platform --lib --target x86_64-pc-windows-msvc -- --color never | tee "$log"
+          cargo test --locked -p codexhost-platform --lib --target x86_64-pc-windows-msvc computer_ -- --color never | tee "$log"
           grep -Eq '^test .*::private_storage_and_replacement \.\.\. ok[[:space:]]*$' "$log"
+          grep -Eq '^test .*::exclusive_move_preserves_existing_destination \.\.\. ok[[:space:]]*$' "$log"
       - name: Verify Windows launcher storage and ACLs on a Unicode path
         if: matrix.platform == 'win32-x64'
         shell: pwsh
