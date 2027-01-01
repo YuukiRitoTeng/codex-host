@@ -171,8 +171,11 @@ jobs:
           for attempt in 1 2 3 4 5; do
             curl --retry 3 --retry-all-errors --retry-delay 2 -fL "$url" -o cua-driver.zip
             actual="$(sha256sum cua-driver.zip | cut -d ' ' -f 1)"
-            echo "Cua Driver archive attempt $attempt SHA-256: $actual"
-            if [ "$actual" = "$expected" ]; then verified=true; break; fi
+            echo "Cua Driver archive attempt $attempt SHA-256: $actual (expected $expected)"
+            if printf '%s  %s\n' "$expected" cua-driver.zip | sha256sum -c -; then
+              verified=true
+              break
+            fi
             sleep $((attempt * 2))
           done
           test "$verified" = true || { echo "Official Cua Driver SHA-256 mismatch after five downloads" >&2; exit 1; }
