@@ -43,6 +43,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/fork
+          path: fork
       - name: Keep the fork's main equal to the official main
         continue-on-error: true
         run: gh api -X POST "repos/${GITHUB_REPOSITORY}/merge-upstream" -f branch=main --jq '.message'
@@ -213,8 +214,8 @@ jobs:
           set -euo pipefail
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/cu-v${VERSION}"
           : > entries.jsonl
-          node .github/fork/repack.mjs win32-x64 "$VERSION" artifacts/shared-app artifacts/launcher-win32-x64/codexhost.exe artifacts/driver-win32-x64/cua-driver out "$base" >> entries.jsonl
-          node .github/fork/repack.mjs darwin-arm64 "$VERSION" artifacts/shared-app artifacts/launcher-darwin-arm64/codexhost artifacts/launcher-darwin-arm64/codexhost out "$base" >> entries.jsonl
+          node fork/.github/fork/repack.mjs win32-x64 "$VERSION" artifacts/shared-app artifacts/launcher-win32-x64/codexhost.exe artifacts/driver-win32-x64/cua-driver out "$base" >> entries.jsonl
+          node fork/.github/fork/repack.mjs darwin-arm64 "$VERSION" artifacts/shared-app artifacts/launcher-darwin-arm64/codexhost artifacts/launcher-darwin-arm64/codexhost out "$base" >> entries.jsonl
           node -e '
             const fs = require("fs");
             const packages = {};
