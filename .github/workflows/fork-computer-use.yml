@@ -169,7 +169,7 @@ jobs:
           curl -fL "$url" -o cua-driver.zip
           echo "21aac928fbb14266ea2a29b0e1b04a06b43ad559cf57e96c35d0e805e95d09bf  cua-driver.zip" | sha256sum -c -
           mkdir cua-driver
-          unzip -q cua-driver.zip -d cua-driver
+          python -c "import zipfile; zipfile.ZipFile('cua-driver.zip').extractall('cua-driver')"
           for file in cua-driver.exe cua-driver-uia.exe cua_driver_sdk.dll cua_driver_node_runtime.node; do test -s "cua-driver/$file"; done
           mkdir -p artifacts/driver-win32-x64/cua-driver
           cp cua-driver/* artifacts/driver-win32-x64/cua-driver/
