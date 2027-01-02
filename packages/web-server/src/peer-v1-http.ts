@@ -46,6 +46,7 @@ export interface PeerV1HandlerDeps {
   readonly accountTarget?: PeerAccountTarget | undefined;
   readonly peerQuotaTarget?: PeerQuotaTarget | undefined;
   readonly peerUpdateController: ReturnType<typeof createPeerUpdateController>;
+  readonly lanDirect?: boolean;
   readonly peerPairingEnabled: boolean;
   readonly peerDelegationSupported: boolean;
   /** Controlled-side Computer Use; absent where the platform or build has none. */
@@ -265,6 +266,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
         officePreview: peerWorkspaceFilesAvailable,
         terminals: peerTerminalsAvailable,
         delegation: peerDelegationAvailable,
+        lanDirect: deps.lanDirect === true,
         peerPairing: deps.peerPairingEnabled,
         sshAccountBinding: deps.accountTarget !== undefined,
         ...DEFAULT_PEER_CAPABILITIES,
