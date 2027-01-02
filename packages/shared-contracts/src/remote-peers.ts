@@ -263,6 +263,15 @@ export const remotePeerSummarySchema = z.object({
   encrypted: z.boolean(),
   enabled: z.boolean(),
   extensionNotifications: z.boolean().optional(),
+  preferLan: z.boolean().optional(),
+  route: z
+    .object({
+      current: z.enum(["relay", "lan", "offline"]),
+      oldRelayStreams: z.boolean(),
+      lanBytes: z.number().int().nonnegative(),
+      relayBytes: z.number().int().nonnegative(),
+    })
+    .optional(),
   state: remotePeerStateSchema,
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
@@ -547,6 +556,7 @@ export type RemotePeerBindAccountResult = z.infer<typeof remotePeerBindAccountRe
 export const remotePeerUpdateParamsSchema = z.object({
   peerId: remotePeerIdSchema,
   extensionNotifications: z.boolean().optional(),
+  preferLan: z.boolean().optional(),
   name: z.string().trim().min(1).max(120).optional(),
   color: remotePeerColorSchema.nullable().optional(),
   connectionUrl: z.string().min(1).max(4096).optional(),
@@ -661,10 +671,13 @@ export const remotePeerCapabilitiesSchema = z.object({
   projectlessWorkspaces: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
+  /** POST /api/peer/v1/computer is available and the owner allowed paired computers to control this desktop. */
+  computerUse: z.literal(1).optional(),
   /** WS /api/peer/v1/sidebar-browser is available for remote sidebar browser streaming. */
   sidebarBrowser: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
   relayV2: z.literal(1).optional(),
+  lanDirect: z.literal(1).optional(),
   sshAccountBinding: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
@@ -678,6 +691,7 @@ export const remotePeerManifestSchema = z.object({
   homeDir: z.string().max(4096).optional(),
   epoch: z.string().min(1).max(256),
   nodeId: remotePeerNodeIdSchema.optional(),
+  computerPublicKey: z.string().max(128).optional(),
   peerNodes: z
     .record(remotePeerHostIdSchema, remotePeerNodeIdSchema)
     .refine((v) => Object.keys(v).length <= 128)
@@ -852,6 +866,10 @@ export const delegationRemoteHostOptionSchema = z.object({
   isLocal: z.boolean().optional(),
   color: remotePeerColorSchema.optional(),
   hostname: z.string().max(255).optional(),
+  /** Older servers only listed delegation-capable hosts. */
+  delegation: z.boolean().optional(),
+  /** The owner allowed paired computers to drive this desktop (peer computer use). */
+  computerUse: z.boolean().optional(),
 });
 export type DelegationRemoteHostOption = z.infer<typeof delegationRemoteHostOptionSchema>;
 

@@ -1,5 +1,11 @@
 # 多远端主机聚合（Peer Hub）
 
+## 跨主机电脑控制
+
+Peer 聚合包含两种不同的跨主机模式。Agent 委派会在目标主机创建远端 Agent 或 Thread，并继续遵守委派归属、工作区和防循环规则。跨主机电脑控制由当前 Thread 的 Agent 直接调用已配对电脑，不创建远端 Agent 或 Thread，也不要求目标电脑配置模型。
+
+下文描述自用 Fork 增强功能。普通 Peer 配对与上游 Agent 委派各自沿用既有授权。配对本身不授予电脑控制权。
+
 `codexhost web` 支持在同一个 Web / 桌面壳界面内连接并聚合多台运行 `codexhost web` 的远端主机（Peer），让用户在一个统一侧栏与新建会话入口中查看、发起和续跑多台机器上的会话，无需在浏览器标签页之间切换，也不依赖官方 Codex Desktop 的 SSH 连接。
 
 ## 架构与命名空间
@@ -30,6 +36,7 @@
 - `GET | HEAD /api/peer/v1/workspace-files/download?threadId=...&path=...`：经同一受限文件描述符访问层流式传输原文件（不受 `readBytes` 32 MiB 限制），客户端断开时立即关闭文件句柄。
 - `POST /api/peer/v1/git/rpc`：只读远端 Git 白名单端点（`manifest.capabilities.gitReadonly: 1`），仅放行 `codexhost/git/repos`、`status`、`branches`、`log`、`commitFiles` 与 `diff` 6 个只读查询；所有写操作、任意路径与跨跳远端 `sessionId` 一律拒绝。仓库列表自动过滤手动登记的外部本机仓库（仅限当前已授权会话工作区发现的仓库、子仓库与关联 worktree），工作区 Diff 拒绝符号链接越界，限制请求体（64 KiB）、分页（`limit <= 200`、`skip <= 100000`）与响应体积（4 MiB，超大 Diff 降级为 `tooLarge: true`），并强制返回 `canWrite: false` 与 `removable: false`。Hub 侧 `RemoteGitReadonly` 独立声明 SSH 与 Remote Peer 能力门控，按 `sessionId` 路由并绝不回落本机仓库，明确区分远端离线（`git/remote-offline`）、权限不足（`git/permission-denied`）、连接不支持（`git/remote-unsupported`）与非仓库目录（`branches`/`log`/`commitFiles`/`diff` 返回 `git/not-repo` 错误码，`repos`/`status` 返回成功并在 `reason` 中标明 `not-repo`）。
 - `POST /api/peer/v1/delegation`：跨机委派白名单端点，仅接受 `read`、`send`、`cancel`、`answer`、`start`、`threadList`、`harnessList`、`harnessInspect` 及 `hopCount === 1` 请求，支持在远端本地创建 `--worktree` / `--base` 并结合 `requestId` 持久幂等与 worktree 归属核验；可通过 `CODEXHOST_DISABLE_PEER_DELEGATION=1` 关闭；`/api/ch/v1/rpc` 拒绝直接调用内部 `codexhost/peer/delegation` 方法。
+- `POST /api/peer/v1/computer`：跨主机电脑控制端点（`manifest.capabilities.computerUse: 1`，仅在本机所有者开启后声明），见下文「跨主机电脑控制」。
 - `GET | POST /api/peer/v1/update`：受 Peer Token 鉴权与同源校验保护的远端自更新端点，严格委托本机 Host Runtime 的 `codexhost/update/status`、`codexhost/update/check` 与 `codexhost/update/start`（不接受任意命令、URL 或包名，仅接受可选 `confirmRunningTasks` 布尔值，对运行中任务返回 `409 running-tasks` 要求二次确认，并发启动幂等返回 `in-progress` 或 `409 busy`，不支持自更新的安装形态返回 `422 unsupported`）。
 - `WS /api/peer/v1/port-forward`：受控回环 TCP 转发端点（`manifest.capabilities.portForward: 1`），复用既有 Bearer Token 认证与同源校验；`host` 仅允许 `127.0.0.1`、`::1` 或 `localhost`（不走任意 DNS，`localhost` 固定按 `127.0.0.1` → `::1` 顺序尝试回环连接），`port` 拒绝远端 CodexHost 自身服务与内部运行时/桥接端口，并对单 Peer 并发连接数、握手/空闲超时、TCP 半关闭与发送缓冲背压进行约束。
 - `WS /api/peer/v1/sidebar-browser`：受控远端侧边栏浏览器画面流端点（`manifest.capabilities.sidebarBrowser: 1`），强制 Bearer Token 鉴权（`--no-auth` 模式拒绝升级）与同源校验，单跳拒绝嵌套 `session` 路由参数；按调用方凭据哈希隔离标签页键防止越权访问对端本机或其他 Hub 的浏览器标签，并施加单 Peer 与全局并发上限与心跳探测；可通过 `CODEXHOST_DISABLE_PEER_SIDEBAR_BROWSER=1` 关闭。Hub 侧对手机、远端 Web、中继连接及目标 Peer 内网地址访问按会话归属通过既有 `openPeerWebSocket`（复用直连、SSH 隧道与 Relay v2）将 `/api/sidebar-browser?tab=...&session=...` 中继至目标 Peer 的无头浏览器，阻断跨机 WebRTC 直连绑定，界面显式标识目标运行主机并在 Peer 离线、禁用、旧版不支持、断连或非 Peer 远程会话时返回结构化提示（绝不静默回退至 Hub 本机浏览器），切会话卸载或 Peer 状态/凭据变化时立即释放旧连接。
@@ -41,6 +48,18 @@
 - **跨机发现与操作范围**：本机 CLI（`codexhost host list` 以及各委派与 Thread 命令的 `--host remote-peer:<peerId>` / `thread://<id>?hostId=...`）、控制 HTTP 路由与 MCP（`host_list` 与各 Thread 工具）支持对已声明 `capabilities.delegation: 1` 的 Peer 执行跨机发现（摘要含可选 `nodeId`）、读取、发送（含 `steer`/`interrupt` 与 `--watch true`）、取消、答题、发起委派（远端本地 worktree，受管会话默认自动监听，可用 `--watch false` 关闭）、跨机监听（`thread watch` / `thread watches` 与外部客户端事件）与受总期限约束的分段轮询 `wait`。跨机 watch 由发起方 Host 持有状态机与持久化，经发起方 `web-server` 消费 Peer 实时事件流触发本机 `codexhost/peer/watch-nudge` 近实时唤醒，并配合低频轮询兜底（无需改动远端 Peer 协议）；通知链接与外部事件均携带 `hostId`（Web 通知卡片直达对应远端会话）。所有返回链接与提示均保留 `hostId`；远端失败绝不回退本机，且不向远端转发 `callerThreadId`。
 - **跨节点 `@` 引用视角翻译**：Hub 发往 `remote-peer:*` 的用户消息（含首轮草稿、续聊、排队/插话与带附件消息）及经桥接转发的跨机委派 `start` / `send` 正文，在发出前将 `thread://<id>?hostId=...` 翻译为目标 Peer 视角——指向目标节点自身（按 `targetHostId` 或相同 `nodeId`）的链接改写为 `hostId=local`，指向 Hub 本机或第三台互配节点的链接依据目标 Peer 的 `manifest.peerNodes` 改写为对方侧的 `remote-peer:<id>`；Codex Desktop 远程连接及未互配节点保持原样。Peer 会话历史回显到 Hub 时，仅对能经 `peerNodes` 无歧义映射回 Hub 已知节点的 `remote-peer:*` 链接执行反向还原，`hostId=local` 保持原样以避免误伤未互配场景。
 - **一跳防环路与边界**：在同 OS 用户（同 UID）信任边界内，远端 Peer 委派创建的 Thread 及其本机后代严格限制为 1 跳（外部 Harness 使用每 Thread HMAC 绑定令牌；原生 Codex 使用仅限活跃原生 Thread 的共享令牌并配合持久化祖先链，祖先查询异常或超深时 fail-closed 拒绝），跨机 `watch` 同样受 1-hop 鉴权约束。跨机 `watch` 的 `--notify` 目标严格限定为发起方本机 Thread 或本机外部客户端，拒绝跨机 `--notify`；跨机 `mailbox`、`export`、`file` 及非 `remote-peer:*`（如 `remote-ssh*` / `remote-control:*`）的跨机 `watch` 均明确拒绝；`/api/ch/v1/rpc` 拦截外部调用内部 `codexhost/peer/watch-nudge` 方法（返回 `403`）；Codex Desktop 的 `remote-ssh*` / `remote-control:*` 主机保持原有只读 `thread read` 兼容。
+
+### 跨主机电脑控制
+
+- **设备身份与迁移**：Web 服务为本机保存 Ed25519 身份。首次在被控端执行 `codexhost computer enable --peer <名称或 remote-peer:id> --gui`，在控制端运行 `codexhost computer identity` 独立核对指纹，一致后在原命令附加 `--confirm-fingerprint <SHA256>`。换钥需重新核对。旧授权升级后暂停，需逐台重新确认。其余设备的授权独立保存。`local-status` 显示授权，`revoke --peer <目标>` 撤销单台，`disable` 清空全部。撤权会取消等待中及执行中的任务，已提交给操作系统的动作无法回滚。
+- **剪贴板**：`--full` 包含 GUI、终端和文件。剪贴板工具默认关闭，需在 GUI 授权中显式加 `--clipboard`。暂不开放复合动作 `run_steps`。
+- **文件与终端边界**：`--files` 默认记录授权当时的本机工作区目录快照，新增工作区需重新授权。指定 `--allow-root` 时仅开放指定目录，合并工作区需加 `--include-workspaces`。**终端命令以当前系统用户身份运行，文件根目录无法限制终端权限。**
+- **驱动分发**。自用 Fork 的 Windows x64 包随附经 SHA-256 校验的 Cua Driver 0.89.0。macOS 优先复用官方签名的同版本 /Applications/CuaDriver.app。Apple Silicon 缺失时首次 GUI 工具请求可自动下载、校验 SHA-256 和官方签名后安装，需要目录写权限。已有不兼容应用会保留。录屏和辅助功能由用户授权给 CuaDriver.app。 可用 `--driver-path` 指定已有驱动。状态查询只探测版本。
+- **调用限制**。仅接受单跳、非项目凭据、指定目标、时间窗 ±60 秒且 nonce 未使用的签名请求。请求 JSON 最多 256 KiB。CLI 默认超时 90 秒，上限 120 秒。配置变化通知触发撤权复查，250 毫秒轮询兜底。切换控制设备后需重新观察桌面或窗口。
+- **控制端**。运行 `codexhost computer status --host remote-peer:<id>` 查看自己的权限及可用 Shell。`driverReady` 表示版本探测成功，系统授权以实际调用为准。CLI 的 `status|tools|call|exec|files` 对应 MCP 的 `computer_status`、`computer_tools`、`computer_call`、`computer_exec`、`computer_files`。截图写到控制端用户私有临时目录，下次保存时清理带本程序标记且超过 24 小时的图片。
+- **命令与文件**。检查 `succeeded`、`exitCode`、`timedOut` 与 `truncated`。命令输出合计最多 1 MiB。写入使用 `--text` 或 `--data`（标准 Base64）二选一。单次读取原始数据上限 128 KiB，文本选行最多扫描 8 MiB。列目录最多 256 项。移动拒绝覆盖，删除非空目录需显式 `--recursive`。
+- **配置与故障**。本机管理命令按 `--data`、`CODEXHOST_WEB_DATA`、默认数据目录下的 web 子目录依次选取配置。旧端 `unsupported` 需升级；`disabled` 检查开关，`unauthorizedPeer` 核对指纹，`offline` 检查连接，`driverFailed` 检查驱动。
+- **在会话中使用**：输入框「+」或 `@` 菜单的「远程主机 › <主机>」下，当会话位于本机且签名状态查询确认当前设备有任一授权能力 时显示「控制 <主机> 的电脑」，选中后插入 `subagent://codexhost-computer/<hostId>` 标签。发送前 Host 把标签改写为 `[codexhost computer use]` 说明，要求当前 Agent 通过 `CODEXHOST_CLI_PATH` 自己调用 `codexhost computer`，不委派给其他 Agent；只含该标签的消息不附带委派 Skill。历史显示与编辑时把说明还原为标签。
 
 ### Hub 侧附件、工作区文件代理与安全边界
 
@@ -73,6 +92,12 @@
   - `syncLinks` 按显式定向连线列表 `links`（每批最多 256 条，每项指定 `targetPeerId`、`introducedHost` 及可选单线 `mode`（`address` / `ssh`）与 `origin`）精准建立指定连接，使用独立 RPC 方法以确保旧版 Hub 安全拒绝而不回退为全网同步；`syncMesh` 继续保持对既有 `peerIds` / `includeSelf` / `includeMesh` / `peerModes` / `peerOrigins` 参数的向后兼容。每条连线在 `address` 模式下均严格校验命中目标主机的 `manifest.shareOrigins`（引入本机时命中本机已公布地址，引入非 SSH 主机时还包含其已配置 `origin`）白名单，拒绝未授权地址且不回显输入；SSH 节点可通过现有隧道接收配对推送以连向本机与其他主机，被介绍给其他主机时可按连线选择 `address`（仅用其 `manifest.shareOrigins`，未公布地址时返回 `skipped`）或 `ssh`（Hub 经 `ssh -G` 解析具体目标并编排目标主机本地生成专用密钥与公钥授权，绝不复制本机个人私钥）。配套的 `enableRelay` RPC 支持经现有认证连接调用远端 `codexhost/relaySet` 开启官方中转并轮询刷新 `manifest.shareOrigins`。`list` 摘要包含可选 `shareOrigins`、`supportsPeerPairing`、`supportsSshPeerPairing`、`pairedBack` 与 `linkedPeerIds`（基于对方 `manifest.peerNodes` 与本机已配置远端主机求交得到的跨机出边，不暴露第三方节点信息），`test` 摘要包含 `supportsPeerPairing` 与 `pairedBack`。
 - **远程主机版本检测与分层一键升级**：`codexhost/remote-peers/list` 附带缓存的最新正式发布版本 `latestVersion`（复用本机 `codexhost/update/check` 与带 ETag 的 GitHub Releases 查询，同步等待有界、异步解析完成后通过 `codexhost/remote-peers/changed` 通知前端刷新）及每个 Peer 的 `version`、`supportsSelfUpdate` 与实时 `upgrade` 进度；严格 SemVer 比较仅对已连接且落后的正式版本主机提示更新，忽略 `0.0.0`、`-dev`/`-local` 或非 SemVer 版本。`codexhost/remote-peers/upgrade` 按三条路径分层执行：路径 A 调用对端 `POST/GET /api/peer/v1/update` 并跨重启容忍断连直至重连后确认版本升级；路径 B 对返回 `404` 的旧版 SSH 主机通过托管 SSH 通道安装 `@codexhost/cli@latest` 并执行 `codexhost web --background` 重启，重连后核验实际运行版本；路径 C 对返回 `404` 的旧版非 SSH 主机返回结构化 `unsupported-legacy` 指引与可复制的官方升级命令。
 - **SSRF 防护与用户代理遵循**：默认拒绝回连本机回环地址（`localhost`、`127.0.0.0/8`、`[::1]`）、未指定地址（`0.0.0.0/8`、`::`）以及常见链路本地 / 云元数据地址（`169.254.0.0/16`、`fe80::/10`、`metadata.google.internal`、`metadata.goog`、`fd00:ec2::254`）；仅在显式配置 `CODEXHOST_ALLOW_LOOPBACK_PEERS=1`（本地双节点开发/测试）或针对 `SshTunnel` 当前存活的托管回环端口（精准白名单，不全局放开 loopback）时放行回环地址。在通过上述主机与解析策略校验后，Hub 发往远端 Peer 的所有出站请求（含 `manifest` 周期探测、实时事件流、RPC、附件与工作区文件转发）统一遵循用户的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 及系统代理配置（支持 `NO_PROXY` 中的 CIDR 网段规则如 `192.168.0.0/16`、`10.0.0.0/8`，并对回环、`*.local` 与 Tailscale `100.64.0.0/10` 地址保持直连；无协议前缀的 `host:port` 默认按 HTTP 代理处理（HTTP Peer 走代理转发，HTTPS Peer 走 CONNECT 隧道），配置了无效或不支持协议的代理 URL 时 fail-closed 拒绝而不静默直连，仅在本机 DNS 解析失败且已配置有效代理时交由代理侧解析；`NODE_USE_ENV_PROXY=0` 可显式关闭环境变量代理）。
+
+### Relay v2 的局域网直连
+
+双方升级到支持直连的版本后，在目标主机开启局域网访问。连接方在本机管理界面编辑已配对的 Relay v2 主机，开启「优先局域网」并保存。此设置按主机、按方向生效，默认关闭。首次发现地址需要先连上中继。仅尝试对端公布的同子网私有 IPv4 地址，核验主机签名和加密通道中的节点身份后，才让新请求使用直连。
+
+编辑页显示新连接使用的线路。文件、事件、终端和端口转发等已有流沿原线路持续到结束或重连。配对、账号管理和主机更新仍经中继。直连断开后，新请求可走中继，后台限频重试直连。两条线路都不可用时显示离线。关闭偏好会中断直连流。已发出的操作若失去响应，结果可能未知，请核对后再决定是否重试。SSH、Relay v1 和手动地址连接保持原有行为。
 
 ### 自研 SSH 传输（`transportKind: "ssh"`）
 
